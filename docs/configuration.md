@@ -17,6 +17,7 @@ To use the Grafana Datadog datasource plugin, you need to create a datasource in
 | **Site** | `datadoghq.com` or `datadoghq.eu` | Depends on your Datadog account region |
 | **API Key** | Your Datadog API key | Available at https://app.datadoghq.com/account/settings#api |
 | **App Key** | Your Datadog App key | Available at https://app.datadoghq.com/account/settings#api |
+| **Log labels** | `Nested` (default) or `Flat` | How log metadata is named in log details and the table, see [Log labels](#log-labels) |
 
 **Important:** Do NOT set a URL - leave it blank. This plugin uses backend-only communication.
 
@@ -59,6 +60,33 @@ curl -X POST http://localhost:3000/api/datasources \
 4. Save the changes
 
 Without the `logs_read_data` scope, you'll only be able to query metrics.
+
+### Log labels
+
+**Nested** (the default) shows a log's tags and attributes as two nested objects, `tags` and `attributes`, in log details, and as fields named `tags.<key>` and `attributes.<path>`, such as `attributes.k8s.pod.name`.
+
+**Flat** shows each tag and attribute once, as a label and a field of the same name, named as Datadog search names it:
+
+| Datadog value | Label and field |
+|---------------|-------|
+| Reserved attribute | `service`, `source`, `host`, `env`, `version` |
+| Tag `kube_namespace:observability-proof` | `kube_namespace` |
+| Custom attribute `k8s.pod.name` | `@k8s.pod.name` |
+| Other top-level field | its own name, e.g. `trace_id` |
+
+With **Flat**, every value has its own row in log details and its own column in the table, and filtering on it adds a valid Datadog search term to the query, such as `@k8s.pod.name:checkout-7d9f`.
+
+In the table view, Grafana makes a column from each label and from each field, so with **Flat** each tag and attribute appears twice, the second time with ` 1` added (`@container`, `@container 1`). Both are kept on purpose: log details and the common labels are built from labels, while data links and correlations need fields. Hide the repeated columns in the table's column selector.
+
+Switching to **Flat** renames the fields: anything that refers to a field by name, such as a dashboard transformation or a correlation, must use the Flat name, for example `@otel.trace_id` rather than `attributes.otel.trace_id`.
+
+To provision it, set `jsonData.labelsFormat` to `flat`:
+
+```yaml
+jsonData:
+  site: datadoghq.eu
+  labelsFormat: flat
+```
 
 ### Testing the Connection
 

@@ -1,9 +1,14 @@
 import React, { ChangeEvent, useState } from 'react';
-import { InlineField, Input, SecretInput, Button, Alert } from '@grafana/ui';
+import { InlineField, Input, SecretInput, Button, Alert, RadioButtonGroup } from '@grafana/ui';
 import { DataSourcePluginOptionsEditorProps } from '@grafana/data';
 import { getBackendSrv } from '@grafana/runtime';
 import { lastValueFrom } from 'rxjs';
-import { MyDataSourceOptions, MySecureJsonData } from './types';
+import { LabelsFormat, MyDataSourceOptions, MySecureJsonData } from './types';
+
+const LABELS_FORMAT_OPTIONS: Array<{ label: string; value: LabelsFormat; description: string }> = [
+  { label: 'Nested', value: 'nested', description: 'Tags and attributes as nested objects, fields named attributes.* and tags.*' },
+  { label: 'Flat', value: 'flat', description: 'One label and field per tag and attribute, named as in Datadog search' },
+];
 
 interface Props extends DataSourcePluginOptionsEditorProps<MyDataSourceOptions, MySecureJsonData> {}
 
@@ -39,6 +44,16 @@ export function ConfigEditor(props: Props) {
       jsonData: {
         ...jsonData,
         site: value,
+      },
+    });
+  };
+
+  const onLabelsFormatChange = (value: LabelsFormat) => {
+    onOptionsChange({
+      ...options,
+      jsonData: {
+        ...jsonData,
+        labelsFormat: value,
       },
     });
   };
@@ -162,6 +177,19 @@ export function ConfigEditor(props: Props) {
           width={40}
           onReset={onResetAPPKey}
           onChange={onAPPKeyChange}
+        />
+      </InlineField>
+      <InlineField
+        label="Log labels"
+        labelWidth={14}
+        interactive
+        tooltip="Nested keeps tags and attributes as nested objects in log details, with fields named attributes.* and tags.*. Flat shows each tag and attribute once, as a label and a field named as in Datadog search (kube_namespace, @k8s.pod.name), so filtering on it adds a valid Datadog query term. Switching renames the fields that dashboards and correlations may refer to."
+      >
+        <RadioButtonGroup<LabelsFormat>
+          id="config-editor-labels-format"
+          options={LABELS_FORMAT_OPTIONS}
+          value={jsonData.labelsFormat || 'nested'}
+          onChange={onLabelsFormatChange}
         />
       </InlineField>
       <InlineField label=" " labelWidth={14}>

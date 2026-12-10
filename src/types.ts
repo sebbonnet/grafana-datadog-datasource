@@ -88,8 +88,12 @@ export const DEFAULT_QUERY: Partial<MyQuery> = {
 /**
  * These are options configured for each DataSource instance
  */
+export type LabelsFormat = 'nested' | 'flat';
+
 export interface MyDataSourceOptions extends DataSourceJsonData {
   site?: string;
+  /** How log metadata is laid out: nested objects (default) or one label and field per value, named as in Datadog search. */
+  labelsFormat?: LabelsFormat;
 }
 
 /**
