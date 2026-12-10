@@ -76,8 +76,9 @@ export class VariableInterpolationService {
         return this.formatMultiValueForLogs(context.values, context.format || 'logs');
       });
 
-      // Handle simple variables like $variable with logs-safe interpolation
-      interpolated = interpolated.replace(/\$([a-zA-Z_][a-zA-Z0-9_]*)/g, (match, varName) => {
+      // Handle simple variables like $variable or ${variable} with logs-safe interpolation
+      interpolated = interpolated.replace(/\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)/g, (match, bracedName, plainName) => {
+        const varName = bracedName ?? plainName;
         const variable = scopedVars[varName] || this.templateSrv.getVariables().find(v => v.name === varName);
         
         if (!variable) {
