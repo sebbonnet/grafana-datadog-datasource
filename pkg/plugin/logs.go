@@ -1684,7 +1684,7 @@ func (d *Datasource) createLogsDataFrames(logEntries []LogEntry, refID string, q
 	timestampField := data.NewField("timestamp", nil, timestamps)
 	timestampField.Config = &data.FieldConfig{
 		DisplayName: "Time",
-		Unit:        "time:YYYY-MM-DD HH:mm:ss",
+		Unit:        "time:YYYY-MM-DD HH:mm:ss.SSS",
 	}
 
 	// ✅ CORRECT - Create body field (changed from message)
