@@ -3294,7 +3294,7 @@ func (d *Datasource) LogsServicesHandler(ctx context.Context, req *backend.CallR
 
 	// Call Datadog Logs API to get unique service values from recent log data
 	// Use logs aggregation API to get unique service values
-	services, err := d.fetchLogsFieldValues(ctx, "service", apiKey, appKey, site)
+	services, err := d.fetchLogsFacetValues(ctx, "service", apiKey, appKey, site)
 	if err != nil {
 		logger.Error("Failed to fetch services from Datadog Logs API", "error", err, "traceID", traceID)
 		// Return empty array on error to prevent autocomplete from breaking
@@ -3379,7 +3379,7 @@ func (d *Datasource) LogsSourcesHandler(ctx context.Context, req *backend.CallRe
 	}
 
 	// Call Datadog Logs API to get unique source values from recent log data
-	sources, err := d.fetchLogsFieldValues(ctx, "source", apiKey, appKey, site)
+	sources, err := d.fetchLogsFacetValues(ctx, "source", apiKey, appKey, site)
 	if err != nil {
 		logger.Error("Failed to fetch sources from Datadog Logs API", "error", err, "traceID", traceID)
 		// Return empty array on error to prevent autocomplete from breaking
@@ -3498,8 +3498,9 @@ func (d *Datasource) LogsFieldsHandler(ctx context.Context, req *backend.CallRes
 	logger.Info("LogsFieldsHandler called", "traceID", traceID, "path", req.Path)
 
 	// Check cache first (30 second TTL for autocomplete data)
-	cacheKey := "logs_fields"
-	cacheTTL := 30 * time.Second
+	query := logsFieldsQuery(req.URL)
+	cacheKey := "logs_fields:" + query
+	cacheTTL := logsFacetNamesTTL
 
 	if cachedEntry := d.GetCachedLogsAutocompleteEntry(cacheKey, cacheTTL); cachedEntry != nil {
 		logger.Info("LogsFieldsHandler cache hit", "traceID", traceID, "fieldCount", len(cachedEntry.Data))
@@ -3520,22 +3521,20 @@ func (d *Datasource) LogsFieldsHandler(ctx context.Context, req *backend.CallRes
 		})
 	}
 
-	// Provide common log fields/facets that are typically available in Datadog logs
-	// These are standard fields that users commonly filter on
-	fields := []string{
-		"service",
-		"source",
-		"status",
-		"host",
-		"@env",
-		"@version",
-		"@timestamp",
-		"@message",
-		"@level",
-		"@logger_name",
-		"@thread_name",
-		"@trace_id",
-		"@span_id",
+	// Get API credentials
+	apiKey, appKey, site, credErr := d.validateCredentials()
+	if credErr != nil {
+		logger.Error("Invalid credentials", "error", credErr, "traceID", traceID)
+		return sender.Send(&backend.CallResourceResponse{
+			Status: 401,
+			Body:   []byte(`{"error": "Invalid Datadog API credentials"}`),
+		})
+	}
+
+	// The reserved facets and the attributes found in recent log lines
+	fields, err := d.fetchLogsFacetNames(ctx, query, apiKey, appKey, site)
+	if err != nil {
+		logger.Error("Failed to fetch log attributes", "error", err, "traceID", traceID)
 	}
 
 	// Cache the results
@@ -3601,6 +3600,13 @@ func (d *Datasource) LogsFieldValuesHandler(ctx context.Context, req *backend.Ca
 		})
 	}
 
+	// Reuse values fetched in the last 30 seconds, as the other suggestions do
+	cacheKey := "logs_field_values_" + fieldName
+	if cachedEntry := d.GetCachedLogsAutocompleteEntry(cacheKey, 30*time.Second); cachedEntry != nil {
+		respData, _ := json.Marshal(cachedEntry.Data)
+		return sender.Send(&backend.CallResourceResponse{Status: 200, Body: respData})
+	}
+
 	// Get API credentials
 	apiKey, appKey, site, credErr := d.validateCredentials()
 	if credErr != nil {
@@ -3619,11 +3625,13 @@ func (d *Datasource) LogsFieldValuesHandler(ctx context.Context, req *backend.Ca
 	}
 
 	// Call Datadog Logs API to get unique field values from recent log data
-	fieldValues, err := d.fetchLogsFieldValues(ctx, fieldName, apiKey, appKey, site)
+	fieldValues, err := d.fetchLogsFacetValues(ctx, fieldName, apiKey, appKey, site)
 	if err != nil {
 		logger.Error("Failed to fetch field values from Datadog Logs API", "error", err, "fieldName", fieldName, "traceID", traceID)
 		// Return empty array on error to prevent autocomplete from breaking
 		fieldValues = make([]string, 0)
+	} else {
+		d.SetCachedLogsAutocompleteEntry(cacheKey, fieldValues)
 	}
 
 	duration := time.Since(startTime)
@@ -3645,184 +3653,6 @@ func (d *Datasource) LogsFieldValuesHandler(ctx context.Context, req *backend.Ca
 		Status: 200,
 		Body:   respData,
 	})
-}
-
-// fetchLogsFieldValues fetches unique values for a specific field from Datadog Logs API
-// This method uses the Logs Search API to get field values from actual log entries
-// Falls back from Logs Aggregation API due to potential availability issues
-func (d *Datasource) fetchLogsFieldValues(ctx context.Context, fieldName, apiKey, appKey, site string) ([]string, error) {
-	logger := log.New()
-
-	// Create context with timeout
-	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	// Use Datadog Logs Search API to get field values from actual log entries
-	// This is more reliable than the aggregation API which may not be available
-	url := fmt.Sprintf("https://api.%s/api/v2/logs/events/search", site)
-
-	// Use field name as-is - Datadog logs support dynamic field names
-	// The field extraction logic below will try multiple locations (@field, field, nested attributes)
-	datadogFieldName := fieldName
-
-	logger.Info("Fetching logs field values", "fieldName", fieldName, "datadogFieldName", datadogFieldName)
-
-	// Create search request to get recent logs and extract field values
-	// Query recent logs (last 1 hour) to get current field values
-	// Use broader query first, then filter during extraction
-	requestBody := map[string]interface{}{
-		"filter": map[string]interface{}{
-			"from":  "now-1h", // Shorter time range for faster response
-			"to":    "now",
-			"query": "*", // Get all recent logs, filter during extraction
-		},
-		"sort": "timestamp",
-		"page": map[string]interface{}{
-			"limit": 100, // Get up to 100 log entries to extract field values
-		},
-	}
-
-	logger.Info("Logs search request", "fieldName", fieldName, "requestBody", requestBody)
-
-	// Marshal request body
-	jsonBody, err := json.Marshal(requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal logs search request: %w", err)
-	}
-
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(fetchCtx, "POST", url, strings.NewReader(string(jsonBody)))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create logs search request: %w", err)
-	}
-
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("DD-API-KEY", apiKey)
-	req.Header.Set("DD-APPLICATION-KEY", appKey)
-
-	// Execute request
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute logs search request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Read response
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read logs search response: %w", err)
-	}
-
-	// Check for API errors
-	if resp.StatusCode != 200 {
-		logger.Error("Logs search API error", "fieldName", fieldName, "status", resp.StatusCode, "body", string(body))
-		return nil, fmt.Errorf("logs search API error for field %s: %d - %s", fieldName, resp.StatusCode, string(body))
-	}
-
-	logger.Info("Logs search API success", "fieldName", fieldName, "status", resp.StatusCode, "responseSize", len(body))
-
-	// Log first 500 chars of response for debugging
-	responsePreview := string(body)
-	if len(responsePreview) > 500 {
-		responsePreview = responsePreview[:500] + "..."
-	}
-	logger.Info("Logs search API response preview", "fieldName", fieldName, "response", responsePreview)
-
-	// Parse response - Logs Search API returns an array of log entries in data field
-	var searchResponse struct {
-		Data []struct {
-			Attributes map[string]interface{} `json:"attributes"`
-		} `json:"data"`
-	}
-
-	if err := json.Unmarshal(body, &searchResponse); err != nil {
-		logger.Error("Failed to parse logs search response", "fieldName", fieldName, "error", err, "body", string(body))
-		return nil, fmt.Errorf("failed to parse logs search response for field %s: %w", fieldName, err)
-	}
-
-	logger.Info("Parsed logs search response", "fieldName", fieldName, "logEntryCount", len(searchResponse.Data))
-
-	// Extract unique field values from log entries
-	fieldValuesSet := make(map[string]bool)
-	logger.Info("Starting field extraction", "fieldName", fieldName, "datadogFieldName", datadogFieldName, "logEntryCount", len(searchResponse.Data))
-
-	for i, logEntry := range searchResponse.Data {
-		// Try to get the field value from different possible locations in the log attributes
-		var fieldValue interface{}
-
-		// Try multiple common patterns for Datadog log fields
-		searchPatterns := []string{
-			datadogFieldName,         // Direct field name (e.g., "service")
-			"@" + datadogFieldName,   // @ prefix (e.g., "@service")
-			"dd." + datadogFieldName, // Datadog prefix (e.g., "dd.service")
-		}
-
-		// First try direct attribute access with various patterns
-		for _, pattern := range searchPatterns {
-			if val, exists := logEntry.Attributes[pattern]; exists {
-				fieldValue = val
-				break
-			}
-		}
-
-		// If not found, try nested attributes
-		if fieldValue == nil {
-			if attributes, exists := logEntry.Attributes["attributes"]; exists {
-				if attrMap, ok := attributes.(map[string]interface{}); ok {
-					for _, pattern := range searchPatterns {
-						if val, exists := attrMap[pattern]; exists {
-							fieldValue = val
-							break
-						}
-					}
-				}
-			}
-		}
-
-		// Convert to string and add to set (for uniqueness)
-		if fieldValue != nil {
-			if strValue, ok := fieldValue.(string); ok && strValue != "" {
-				fieldValuesSet[strValue] = true
-				if i < 3 { // Log first few successful extractions for debugging
-					logger.Info("Found field value", "fieldName", fieldName, "value", strValue, "entryIndex", i)
-				}
-			}
-		} else if i < 3 { // Log first few failed extractions for debugging
-			availableKeys := getMapKeys(logEntry.Attributes)
-			logger.Info("No field value found", "fieldName", fieldName, "entryIndex", i, "availableKeys", availableKeys, "searchPatterns", searchPatterns)
-
-			// Also log some sample attribute values for debugging
-			sampleAttrs := make(map[string]interface{})
-			count := 0
-			for k, v := range logEntry.Attributes {
-				if count < 5 { // Log first 5 attributes
-					sampleAttrs[k] = v
-					count++
-				}
-			}
-			logger.Info("Sample log attributes", "fieldName", fieldName, "entryIndex", i, "sampleAttrs", sampleAttrs)
-		}
-	}
-
-	// Convert set to slice - ensure we return empty slice instead of nil
-	fieldValues := make([]string, 0, len(fieldValuesSet))
-	for value := range fieldValuesSet {
-		fieldValues = append(fieldValues, value)
-	}
-
-	logger.Info("Fetched logs field values", "field", fieldName, "count", len(fieldValues), "values", fieldValues)
-	return fieldValues, nil
-}
-
-// getMapKeys returns the keys of a map for debugging purposes
-func getMapKeys(m map[string]interface{}) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
 }
 
 // LogsTagsHandler handles GET /autocomplete/logs/tags requests
@@ -3955,7 +3785,7 @@ func (d *Datasource) LogsTagValuesHandler(ctx context.Context, req *backend.Call
 	}
 
 	// Call Datadog Logs API to get unique tag values from recent log data
-	tagValues, err := d.fetchLogsTagValues(ctx, tagName, apiKey, appKey, site)
+	tagValues, err := d.fetchLogsFacetValues(ctx, tagName, apiKey, appKey, site)
 	if err != nil {
 		logger.Error("Failed to fetch tag values from Datadog Logs API", "error", err, "tagName", tagName, "traceID", traceID)
 		return sender.Send(&backend.CallResourceResponse{
@@ -4088,111 +3918,4 @@ func (d *Datasource) fetchLogsTags(ctx context.Context, apiKey, appKey, site str
 
 	logger.Info("Fetched logs tag names", "count", len(tagNames))
 	return tagNames, nil
-}
-
-// fetchLogsTagValues fetches unique values for a specific tag from Datadog Logs API
-// This method uses the Logs Search API to get tag values from actual log entries
-func (d *Datasource) fetchLogsTagValues(ctx context.Context, tagName, apiKey, appKey, site string) ([]string, error) {
-	logger := log.New()
-
-	// Create context with timeout
-	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	// Use Datadog Logs Search API to get tag values from actual log entries
-	url := fmt.Sprintf("https://api.%s/api/v2/logs/events/search", site)
-
-	// Create search request to get recent logs with the specific tag
-	// Query recent logs (last 6 hours) to get current tag values
-	requestBody := map[string]interface{}{
-		"filter": map[string]interface{}{
-			"from":  "now-6h",
-			"to":    "now",
-			"query": fmt.Sprintf("%s:*", tagName), // Only get logs that have this tag
-		},
-		"sort": "timestamp",
-		"page": map[string]interface{}{
-			"limit": 100, // Get up to 100 log entries to extract tag values
-		},
-	}
-
-	// Marshal request body
-	jsonBody, err := json.Marshal(requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal logs search request: %w", err)
-	}
-
-	// Create HTTP request
-	req, err := http.NewRequestWithContext(fetchCtx, "POST", url, strings.NewReader(string(jsonBody)))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create logs search request: %w", err)
-	}
-
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("DD-API-KEY", apiKey)
-	req.Header.Set("DD-APPLICATION-KEY", appKey)
-
-	// Execute request
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute logs search request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Read response
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read logs search response: %w", err)
-	}
-
-	// Check for API errors
-	if resp.StatusCode != 200 {
-		logger.Error("Logs search API error", "status", resp.StatusCode, "body", string(body))
-		return nil, fmt.Errorf("logs search API error: %d - %s", resp.StatusCode, string(body))
-	}
-
-	// Parse response
-	var searchResponse struct {
-		Data []struct {
-			Attributes struct {
-				Tags []string `json:"tags"`
-			} `json:"attributes"`
-		} `json:"data"`
-	}
-
-	if err := json.Unmarshal(body, &searchResponse); err != nil {
-		logger.Error("Failed to parse logs search response", "error", err, "body", string(body))
-		return nil, fmt.Errorf("failed to parse logs search response: %w", err)
-	}
-
-	// Extract unique tag values for the specific tag name
-	tagValuesSet := make(map[string]bool)
-	for _, logEntry := range searchResponse.Data {
-		for _, tag := range logEntry.Attributes.Tags {
-			// Tags are in format "key:value", find matching key and extract value
-			if colonIndex := strings.Index(tag, ":"); colonIndex > 0 {
-				currentTagName := tag[:colonIndex]
-				if currentTagName == tagName {
-					tagValue := tag[colonIndex+1:]
-					if tagValue != "" {
-						tagValuesSet[tagValue] = true
-					}
-				}
-			}
-		}
-	}
-
-	// Convert set to slice
-	var tagValues []string
-	for tagValue := range tagValuesSet {
-		tagValues = append(tagValues, tagValue)
-	}
-
-	// Sort for consistent results
-	sort.Strings(tagValues)
-
-	logger.Info("Fetched logs tag values", "tag", tagName, "count", len(tagValues))
-	return tagValues, nil
 }

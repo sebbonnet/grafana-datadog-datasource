@@ -579,7 +579,8 @@ export function parseLogsQuery(queryText: string, cursorPosition: number): Query
   let nearestFacet: string | undefined;
   if (contextType === 'logs_tag_value') {
     const beforeCursor = lineContent.substring(0, positionInLine);
-    const facetMatch = beforeCursor.match(/\b([a-zA-Z_][a-zA-Z0-9_]*):([^:\s\)]*)$/);
+    // The whole facet name, attributes included: @otel.trace_id, not trace_id
+    const facetMatch = beforeCursor.match(/(?:^|[\s(])(@?[a-zA-Z_][\w.-]*):([^:\s\)]*)$/);
     if (facetMatch) {
       nearestFacet = facetMatch[1];
     }

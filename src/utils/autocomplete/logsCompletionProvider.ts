@@ -413,7 +413,8 @@ export class LogsCompletionItemProvider {
     const isAfterOperator = /\b(AND|OR|NOT)\s*$/.test(beforeCursor.trim());
 
     // Check if cursor is after a facet (facet:)
-    const facetMatch = beforeCursor.match(/\b(\w+):\s*$/);
+    // The whole facet name, attributes included: @otel.trace_id, not trace_id
+    const facetMatch = beforeCursor.match(/(?:^|[\s(])(@?[a-zA-Z_][\w.-]*):\s*$/);
     const isAfterFacet = !!facetMatch;
     const nearestFacet = facetMatch ? facetMatch[1] : undefined;
 
@@ -487,7 +488,8 @@ export class LogsCompletionItemProvider {
         return this.getEnvironmentSuggestions(context);
       default:
         // Check if this is a tag name
-        if (this.tagNames.includes(facet)) {
+        // A known tag, or any facet whose values were fetched (such as an attribute)
+        if (this.tagNames.includes(facet) || this.tagValues.has(facet)) {
           const tagContext = { ...context, nearestFacet: facet };
           return this.getTagValueSuggestions(tagContext);
         }
@@ -524,7 +526,8 @@ export class LogsCompletionItemProvider {
         return this.getEnvironmentSuggestions(context);
       default:
         // Check if this is a tag name
-        if (this.tagNames.includes(facet)) {
+        // A known tag, or any facet whose values were fetched (such as an attribute)
+        if (this.tagNames.includes(facet) || this.tagValues.has(facet)) {
           // Create a context for tag values
           const tagContext = { ...context, nearestFacet: facet };
           return this.getTagValueSuggestions(tagContext);

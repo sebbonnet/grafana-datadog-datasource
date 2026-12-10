@@ -6,6 +6,7 @@ import { DataSource } from './datasource';
 import { MyDataSourceOptions, MyQuery, CompletionItem } from './types';
 import { useQueryAutocomplete } from './hooks/useQueryAutocomplete';
 import { registerDatadogLanguage } from './utils/autocomplete/syntaxHighlighter';
+import { applyLogsSuggestion } from './utils/autocomplete/logsSuggestionEdit';
 import { LogsQueryEditorHelp } from './LogsQueryEditorHelp';
 import { validateLogsQuery } from './utils/logsQueryValidator';
 
@@ -54,48 +55,7 @@ export function LogsQueryEditor({ query, onChange, onRunQuery, datasource, ...re
       }
     }
 
-    // For logs queries, we handle different types of suggestions
-    let insertValue = item.insertText || item.label;
-    let start = currentCursorPosition;
-    let end = currentCursorPosition;
-
-    // Handle logs-specific suggestion types (corrected to match actual suggestion kinds)
-    if (item.kind === 'logs_service' || item.kind === 'logs_source' || item.kind === 'logs_level') {
-      // For facet filters like service:web-app, source:nginx, status:ERROR
-      const facetType = item.kind.replace('logs_', ''); // Remove logs_ prefix
-      insertValue = `${facetType}:${insertValue}`;
-
-      // Find token boundaries for replacement
-      while (start > 0 && /[a-zA-Z0-9_.-]/.test(currentValue[start - 1])) {
-        start--;
-      }
-      while (end < currentValue.length && /[a-zA-Z0-9_.-]/.test(currentValue[end])) {
-        end++;
-      }
-    } else if (item.kind === 'logs_facet') {
-      // For facet names like service:, source:, status:
-      insertValue = item.insertText || item.label; // Should already include the colon
-
-      // Find token boundaries for replacement
-      while (start > 0 && /[a-zA-Z0-9_.-]/.test(currentValue[start - 1])) {
-        start--;
-      }
-      while (end < currentValue.length && /[a-zA-Z0-9_.-]/.test(currentValue[end])) {
-        end++;
-      }
-    } else {
-      // Default behavior for other suggestion types (operators, etc.)
-      while (start > 0 && /[a-zA-Z0-9_.-]/.test(currentValue[start - 1])) {
-        start--;
-      }
-      while (end < currentValue.length && /[a-zA-Z0-9_.-]/.test(currentValue[end])) {
-        end++;
-      }
-    }
-
-    // Create new value with replacement
-    const newValue = currentValue.substring(0, start) + insertValue + currentValue.substring(end);
-    const newCursorPos = start + insertValue.length;
+    const { query: newValue, cursor: newCursorPos } = applyLogsSuggestion(currentValue, currentCursorPosition, item);
 
     // Update the logs query
     onChange({
@@ -113,6 +73,10 @@ export function LogsQueryEditor({ query, onChange, onRunQuery, datasource, ...re
           const position = model.getPositionAt(newCursorPos);
           editorRef.current.setPosition(position);
         }
+      }
+      // After a facet or attribute name (service:, @otel.trace_id:), offer its values
+      if (newValue.substring(0, newCursorPos).endsWith(':')) {
+        autocomplete.onInput(newValue, newCursorPos);
       }
     }, 15);
 
@@ -163,6 +127,12 @@ export function LogsQueryEditor({ query, onChange, onRunQuery, datasource, ...re
       // Update suggestions position
       if (editorRef.current) {
         updateSuggestionsPositionFromEditor(editorRef.current, cursorPos);
+      }
+
+      // Suggest only while the user types here: a query changed from outside, such as by
+      // a filter button in log details, should not open suggestions
+      if (!editorRef.current?.hasTextFocus()) {
+        return;
       }
 
       // Trigger autocomplete for logs context

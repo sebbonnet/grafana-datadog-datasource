@@ -31,6 +31,28 @@ interface UseQueryAutocompleteReturn {
 }
 
 /**
+ * The suggestions in a backend response, or none when it holds no list (such as `null`),
+ * so a field without values never breaks the editor.
+ */
+/**
+ * The query typed so far without the word at the cursor, such as `service:web` for
+ * `service:web @otel.tr`: the backend learns attribute names from the lines it matches.
+ */
+export function logsSampleQuery(queryText: string, cursor: number): string {
+  const before = queryText.slice(0, cursor).replace(/[^\s()]*$/, '');
+  const after = queryText.slice(cursor).replace(/^[^\s()]*/, '');
+  return `${before} ${after}`
+    .trim()
+    .replace(/\s+(AND|OR|NOT)$/i, '')
+    .replace(/^(AND|OR)\s+/i, '')
+    .trim();
+}
+
+export function asList(data: unknown): string[] {
+  return Array.isArray(data) ? data.filter((value): value is string => typeof value === 'string') : [];
+}
+
+/**
  * Hook that manages autocomplete state, debouncing, and API orchestration
  * Handles keyboard navigation and suggestion selection
  *
@@ -155,7 +177,9 @@ export function useQueryAutocomplete(options: UseQueryAutocompleteOptions): UseQ
             },
             {
               name: 'fields',
-              url: `/api/datasources/uid/${datasourceUid}/resources/autocomplete/logs/fields`,
+              url: `/api/datasources/uid/${datasourceUid}/resources/autocomplete/logs/fields?query=${encodeURIComponent(
+                logsSampleQuery(queryText, context.cursorPosition)
+              )}`,
               target: 'logsFields',
             },
             {
@@ -174,7 +198,7 @@ export function useQueryAutocomplete(options: UseQueryAutocompleteOptions): UseQ
                   method: 'GET',
                 })
               );
-              return { target: endpoint.target, data: (response as any).data as string[] };
+              return { target: endpoint.target, data: asList((response as any).data) };
             } catch (error) {
               const err = error as any;
               if (err.status === 401) {
@@ -277,7 +301,7 @@ export function useQueryAutocomplete(options: UseQueryAutocompleteOptions): UseQ
                 method: 'GET',
               })
             );
-            logsTagValues = (tagValuesResponse as any).data as string[];
+            logsTagValues = asList((tagValuesResponse as any).data);
           } catch (tagValuesError) {
             const err = tagValuesError as any;
             if (err.status === 401) {
@@ -323,7 +347,7 @@ export function useQueryAutocomplete(options: UseQueryAutocompleteOptions): UseQ
                   method: 'GET',
                 })
               );
-              logsFieldValues = (fieldValuesResponse as any).data as string[];
+              logsFieldValues = asList((fieldValuesResponse as any).data);
             }
           } catch (fieldValuesError) {
             const err = fieldValuesError as any;
