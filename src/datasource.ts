@@ -41,8 +41,9 @@ export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptio
     // Use the enhanced variable interpolation service that handles both metrics and logs
     const interpolatedQuery = variableInterpolationService.interpolateQuery(migratedQuery, scopedVars);
     
-    // Set the detected query type
-    interpolatedQuery.queryType = queryType;
+    // Set the detected query type, but keep 'logs-volume': detectQueryType treats it as
+    // 'logs', and the backend only returns the volume histogram for 'logs-volume'.
+    interpolatedQuery.queryType = query.queryType === 'logs-volume' ? 'logs-volume' : queryType;
     
     // For logs queries, ensure indexes array is preserved if present
     if (queryType === 'logs' && query.indexes) {

@@ -221,7 +221,7 @@ func (d *Datasource) queryLogs(ctx context.Context, req *backend.QueryDataReques
 }
 
 // executeSingleLogsQuery executes a single logs query with caching support
-// Also handles logs-volume queries by returning only the volume histogram frame
+// logs-volume queries are answered by executeLogsVolumeQuery with Datadog's counts
 // Pagination is handled by Grafana's logs panel (load more on scroll)
 func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel, q *backend.DataQuery) (data.Frames, error) {
 	logger := log.New()
@@ -241,6 +241,12 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 	// Convert time range using existing patterns (reusing time conversion logic)
 	from := q.TimeRange.From.UnixMilli()
 	to := q.TimeRange.To.UnixMilli()
+
+	// logs-volume queries ask Datadog to count every matching log line, rather than
+	// counting only the lines fetched for display
+	if isVolumeQuery {
+		return d.executeLogsVolumeQuery(ctx, qm, q, logsQuery, q.TimeRange)
+	}
 
 	// Get limit from Grafana's MaxDataPoints (set by logs panel)
 	// Default to 500 if not provided, cap at 1000 for Datadog API limits
@@ -262,21 +268,13 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 	logger.Info("Logs cache lookup",
 		"cacheKey", cacheKey,
 		"query", logsQuery,
-		"limit", limit,
-		"isVolumeQuery", isVolumeQuery)
+		"limit", limit)
 
 	if cachedEntry := d.GetCachedLogsEntry(cacheKey, cacheTTL); cachedEntry != nil {
 		logger.Info("✅ Cache HIT - Returning cached logs result",
 			"query", logsQuery,
 			"entriesCount", len(cachedEntry.LogEntries),
-			"cacheKey", cacheKey,
-			"isVolumeQuery", isVolumeQuery)
-
-		// For logs-volume queries, return only the volume histogram frame
-		if isVolumeQuery {
-			volumeFrame := parser.createLogsVolumeFrame(cachedEntry.LogEntries, q.RefID, q.TimeRange)
-			return data.Frames{volumeFrame}, nil
-		}
+			"cacheKey", cacheKey)
 
 		// For regular logs queries, return the logs data frame
 		frames := parser.createLogsDataFrames(cachedEntry.LogEntries, q.RefID, logsQuery, q.TimeRange)
@@ -298,19 +296,8 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 		"cacheKey", cacheKey,
 		"entriesCount", len(logEntries),
 		"limit", limit,
-		"cacheTTL", cacheTTL,
-		"isVolumeQuery", isVolumeQuery)
+		"cacheTTL", cacheTTL)
 	d.SetCachedLogsEntry(cacheKey, logEntries, nextCursor)
-
-	// For logs-volume queries, return only the volume histogram frame
-	if isVolumeQuery {
-		volumeFrame := parser.createLogsVolumeFrame(logEntries, q.RefID, q.TimeRange)
-		logger.Info("Created volume histogram frame for logs-volume query",
-			"query", logsQuery,
-			"entriesCount", len(logEntries),
-			"refID", q.RefID)
-		return data.Frames{volumeFrame}, nil
-	}
 
 	// For regular logs queries, create the logs data frame
 	frames := parser.createLogsDataFrames(logEntries, q.RefID, logsQuery, q.TimeRange)
