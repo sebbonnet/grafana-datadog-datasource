@@ -882,3 +882,34 @@ func TestLogsPaginationAndCaching(t *testing.T) {
 		})
 	})
 }
+
+func TestWidenShortTimeRange(t *testing.T) {
+	t.Run("widens a range that starts and ends at the same instant", func(t *testing.T) {
+		instant := int64(1_796_893_739_198)
+
+		from, to := widenShortTimeRange(instant, instant)
+
+		assert.Equal(t, instant-5_000, from)
+		assert.Equal(t, instant+5_000, to)
+	})
+
+	t.Run("widens a range shorter than a second, such as a trace span's", func(t *testing.T) {
+		from, to := widenShortTimeRange(1_796_893_739_198, 1_796_893_739_199)
+
+		assert.Equal(t, int64(1_796_893_734_198), from)
+		assert.Equal(t, int64(1_796_893_744_199), to)
+	})
+
+	t.Run("leaves a range of a second or more unchanged", func(t *testing.T) {
+		from, to := widenShortTimeRange(1_000, 2_000)
+
+		assert.Equal(t, int64(1_000), from)
+		assert.Equal(t, int64(2_000), to)
+	})
+}
+
+func TestDatadogTimeFormatKeepsMilliseconds(t *testing.T) {
+	formatted := time.UnixMilli(1_796_893_739_199).UTC().Format(datadogTimeFormat)
+
+	assert.Equal(t, "2026-12-10T09:08:59.199Z", formatted)
+}

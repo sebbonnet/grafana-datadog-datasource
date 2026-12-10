@@ -239,8 +239,8 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 	}
 
 	// Convert time range using existing patterns (reusing time conversion logic)
-	from := q.TimeRange.From.UnixMilli()
-	to := q.TimeRange.To.UnixMilli()
+	from, to := widenShortTimeRange(q.TimeRange.From.UnixMilli(), q.TimeRange.To.UnixMilli())
+	timeRange := backend.TimeRange{From: time.UnixMilli(from), To: time.UnixMilli(to)}
 
 	// Get limit from Grafana's MaxDataPoints (set by logs panel)
 	// Default to 500 if not provided, cap at 1000 for Datadog API limits
@@ -274,12 +274,12 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 
 		// For logs-volume queries, return only the volume histogram frame
 		if isVolumeQuery {
-			volumeFrame := parser.createLogsVolumeFrame(cachedEntry.LogEntries, q.RefID, q.TimeRange)
+			volumeFrame := parser.createLogsVolumeFrame(cachedEntry.LogEntries, q.RefID, timeRange)
 			return data.Frames{volumeFrame}, nil
 		}
 
 		// For regular logs queries, return the logs data frame
-		frames := parser.createLogsDataFrames(cachedEntry.LogEntries, q.RefID, logsQuery, q.TimeRange)
+		frames := parser.createLogsDataFrames(cachedEntry.LogEntries, q.RefID, logsQuery, timeRange)
 		return frames, nil
 	}
 
@@ -304,7 +304,7 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 
 	// For logs-volume queries, return only the volume histogram frame
 	if isVolumeQuery {
-		volumeFrame := parser.createLogsVolumeFrame(logEntries, q.RefID, q.TimeRange)
+		volumeFrame := parser.createLogsVolumeFrame(logEntries, q.RefID, timeRange)
 		logger.Info("Created volume histogram frame for logs-volume query",
 			"query", logsQuery,
 			"entriesCount", len(logEntries),
@@ -313,7 +313,7 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 	}
 
 	// For regular logs queries, create the logs data frame
-	frames := parser.createLogsDataFrames(logEntries, q.RefID, logsQuery, q.TimeRange)
+	frames := parser.createLogsDataFrames(logEntries, q.RefID, logsQuery, timeRange)
 
 	logger.Info("Successfully executed logs query",
 		"query", logsQuery,
@@ -322,6 +322,32 @@ func (d *Datasource) executeSingleLogsQuery(ctx context.Context, qm *QueryModel,
 		"limit", limit)
 
 	return frames, nil
+}
+
+// datadogTimeFormat is RFC 3339 with milliseconds, the precision Datadog keeps log
+// timestamps at. Plain RFC 3339 drops the milliseconds, which rounds the end of a
+// range down and hides up to a second of its latest logs.
+const datadogTimeFormat = "2006-01-02T15:04:05.000Z07:00"
+
+// shortTimeRangePadding is how far a time range shorter than minimumTimeRange is
+// widened on each side.
+const (
+	minimumTimeRange      = time.Second
+	shortTimeRangePadding = 5 * time.Second
+)
+
+// widenShortTimeRange widens a time range shorter than minimumTimeRange to
+// shortTimeRangePadding either side of it. Grafana produces such ranges when a link
+// points at a single moment, such as a correlation from a trace span: the range is
+// the span's few microseconds or milliseconds, often zero once in milliseconds, and
+// Datadog rejects a range whose "from" is not before "to". Longer ranges are
+// returned unchanged.
+func widenShortTimeRange(from, to int64) (int64, int64) {
+	if to-from >= minimumTimeRange.Milliseconds() {
+		return from, to
+	}
+	padding := shortTimeRangePadding.Milliseconds()
+	return from - padding, to + padding
 }
 
 // executeSingleLogsPageQuery executes a single page logs query with user-controlled pagination
@@ -368,8 +394,8 @@ func (d *Datasource) executeSingleLogsPage(ctx context.Context, logsQuery string
 	// Create request body matching Datadog's actual API format
 	// Based on the API error, it seems Datadog expects a simpler structure
 	// Convert timestamps to ISO format as Datadog might expect that instead of milliseconds
-	fromTime := time.UnixMilli(from).UTC().Format(time.RFC3339)
-	toTime := time.UnixMilli(to).UTC().Format(time.RFC3339)
+	fromTime := time.UnixMilli(from).UTC().Format(datadogTimeFormat)
+	toTime := time.UnixMilli(to).UTC().Format(datadogTimeFormat)
 
 	requestBody := map[string]interface{}{
 		"filter": map[string]interface{}{
