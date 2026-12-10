@@ -509,7 +509,18 @@ type LogsResponseParser struct {
 
 func (p *LogsResponseParser) ParseResponse(apiResponse interface{}, refID string, query string) (data.Frames, error)
 func (p *LogsResponseParser) createLogsDataFrames(logEntries []LogEntry, refID string, query string) data.Frames
-func (p *LogsResponseParser) createLogsVolumeFrame(logEntries []LogEntry, refID string, timeRange backend.TimeRange) *data.Frame
+```
+
+#### Logs Volume (`logs_volume.go`)
+
+Explore's logs volume graph counts every matching log line with Datadog's logs
+aggregate API, per time bucket and status, rather than counting the fetched lines.
+Buckets use Explore's interval, or a coarser round size so the graph has at most 120 bars.
+
+```go
+func (d *Datasource) executeLogsVolumeQuery(ctx context.Context, qm *QueryModel, q *backend.DataQuery, logsQuery string, timeRange backend.TimeRange) (data.Frames, error)
+func logsVolumeRequest(logsQuery string, indexes []string, timeRange backend.TimeRange, interval time.Duration) datadogV2.LogsAggregateRequest
+func logsVolumeFrames(resp datadogV2.LogsAggregateResponse, refID string) data.Frames
 ```
 
 ## Error Handling API

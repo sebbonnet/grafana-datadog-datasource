@@ -24,8 +24,8 @@ const (
 	MetricsQueryType QueryType = "metrics"
 
 	// LogsQueryType represents Datadog logs queries
-	// Note: logs-volume queries are also handled by LogsHandler since volume
-	// is calculated from log entries (no separate API call needed)
+	// Note: logs-volume queries are also handled by LogsHandler, which asks
+	// Datadog to count the matching log lines
 	LogsQueryType QueryType = "logs"
 
 	// ScalarQueryType represents queries answered with one value per group
@@ -41,7 +41,6 @@ func detectQueryType(qm *QueryModel) QueryType {
 		switch qm.QueryType {
 		case "logs", "logs-volume":
 			// Both logs and logs-volume are handled by LogsHandler
-			// Volume histogram is calculated from log entries
 			return LogsQueryType
 		case "metrics":
 			return metricsQueryType(qm)
