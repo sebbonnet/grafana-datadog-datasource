@@ -158,6 +158,17 @@ func (p *LogsResponseParser) convertDataArrayToLogEntries(dataArray []map[string
 		// This enables individual filterable columns in Grafana UI without user configuration
 		flattenedFields, _ := p.extractIndividualFields(attributes)
 
+		// Flat names labels and fields alike, as Datadog search does (@k8s.pod.name,
+		// kube_namespace), instead of nested labels and attributes./tags. fields
+		if p.labelsFormat() == LabelsFormatFlat {
+			values := p.flatValues(attributes)
+			labels = flatLabelsJSON(values)
+			flattenedFields = make(map[string]interface{}, len(values))
+			for name, value := range values {
+				flattenedFields[name] = value
+			}
+		}
+
 		// Create log entry with corrected structure
 		entry := LogEntry{
 			ID:              logID,
@@ -298,6 +309,83 @@ func (p *LogsResponseParser) extractLogAttributes(attributes map[string]interfac
 	}
 
 	return body, severity, labelsJSON
+}
+
+// labelsFormat returns the data source's labels format, LabelsFormatNested unless set otherwise.
+func (p *LogsResponseParser) labelsFormat() string {
+	if p.datasource == nil || p.datasource.JSONData == nil || p.datasource.JSONData.LabelsFormat == "" {
+		return LabelsFormatNested
+	}
+	return p.datasource.JSONData.LabelsFormat
+}
+
+// reservedLabelAttributes are Datadog's reserved attributes that become labels under their own name.
+var reservedLabelAttributes = []string{"service", "source", "host", "env", "version"}
+
+// flatValues lays out a log's metadata as one value per name, each named as Datadog
+// search names it. With the Flat labels format these become both the labels and the
+// fields, so Grafana shows every value once, on its own row in log details and as its
+// own column in the table, and filtering on it adds a valid Datadog query term:
+//   - reserved attributes keep their name: service, source, host, env, version
+//   - tags become their tag key: kube_namespace
+//   - custom attributes are flattened with dots and prefixed with "@": @k8s.pod.name
+//   - other top-level fields keep their name: trace_id
+//
+// A tag whose key is already a reserved attribute is skipped, as Datadog search reads
+// that key as the reserved attribute.
+func (p *LogsResponseParser) flatValues(attributes map[string]interface{}) map[string]string {
+	labels := make(map[string]string)
+
+	for _, key := range reservedLabelAttributes {
+		if value, ok := attributes[key].(string); ok && value != "" {
+			labels[key] = value
+		}
+	}
+
+	if tags, ok := attributes["tags"].([]interface{}); ok {
+		for _, tag := range tags {
+			tagStr, ok := tag.(string)
+			if !ok {
+				continue
+			}
+			parts := strings.SplitN(tagStr, ":", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			if _, taken := labels[parts[0]]; !taken {
+				labels[parts[0]] = parts[1]
+			}
+		}
+	}
+
+	flattened := make(map[string]interface{})
+	for key, value := range attributes {
+		switch key {
+		case "message", "status", "timestamp", "tags", "service", "source", "host", "env", "version":
+			continue
+		case "attributes":
+			if custom, ok := value.(map[string]interface{}); ok {
+				for customKey, customValue := range custom {
+					p.flattenValue("@"+customKey, customValue, flattened, 0, 5)
+				}
+				continue
+			}
+		}
+		p.flattenValue(key, value, flattened, 0, 5)
+	}
+	for key, value := range flattened {
+		labels[key] = p.convertValueToString(value)
+	}
+	return labels
+}
+
+// flatLabelsJSON encodes flat values as the logs frame's labels.
+func flatLabelsJSON(values map[string]string) json.RawMessage {
+	labelsJSON, err := json.Marshal(values)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return labelsJSON
 }
 
 // extractIndividualFields extracts and flattens all attributes and tags as individual fields for Grafana filtering/aggregation
@@ -756,7 +844,17 @@ func (p *LogsResponseParser) sanitizeLogEntry(entry LogEntry) LogEntry {
 	}
 
 	// Sanitize labels JSON if present
-	if len(entry.Labels) > 0 {
+	if len(entry.Labels) > 0 && p.labelsFormat() == LabelsFormatFlat {
+		var labels map[string]string
+		if err := json.Unmarshal(entry.Labels, &labels); err == nil {
+			for key, value := range labels {
+				labels[key] = strings.TrimSpace(value)
+			}
+			if cleanedLabels, err := json.Marshal(labels); err == nil {
+				entry.Labels = cleanedLabels
+			}
+		}
+	} else if len(entry.Labels) > 0 {
 		var labels LogLabels
 		if err := json.Unmarshal(entry.Labels, &labels); err == nil {
 			// Clean up string fields in labels

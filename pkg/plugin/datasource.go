@@ -55,7 +55,17 @@ type Datasource struct {
 // MyDataSourceOptions defines the JSON options for the datasource
 type MyDataSourceOptions struct {
 	Site string `json:"site"`
+	// LabelsFormat chooses how log metadata is laid out in the logs frame's labels and
+	// fields: LabelsFormatNested (the default) or LabelsFormatFlat.
+	LabelsFormat string `json:"labelsFormat,omitempty"`
 }
+
+const (
+	// LabelsFormatNested keeps tags and attributes as nested objects in the labels field.
+	LabelsFormatNested = "nested"
+	// LabelsFormatFlat gives every tag and attribute its own label and field, named as in Datadog search.
+	LabelsFormatFlat = "flat"
+)
 
 // AutocompleteCache stores cached metric and tag data with a bounded LRU eviction policy.
 // maxEntries limits memory growth; when the limit is reached the oldest entry is evicted.
