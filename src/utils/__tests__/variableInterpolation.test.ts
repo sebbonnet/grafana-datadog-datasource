@@ -396,6 +396,42 @@ describe('VariableInterpolationService', () => {
       // Should preserve unknown variables and interpolate known ones
       expect(result.logQuery).toBe('service:$unknown status:ERROR');
     });
+
+    it('should interpolate ${variable} without a format in logs queries', () => {
+      const query: MyQuery = {
+        refId: 'A',
+        logQuery: 'service:${service} status:${level} source:${source:csv}',
+        queryType: 'logs',
+      };
+
+      const result = service.interpolateQuery(query, {});
+
+      expect(result.logQuery).toBe('service:(web-app OR api-service OR worker) status:ERROR source:nginx,app');
+    });
+
+    it('should interpolate ${variable} next to other text in logs queries', () => {
+      const query: MyQuery = {
+        refId: 'A',
+        logQuery: 'host:${level}-01 @http.status_code:5*',
+        queryType: 'logs',
+      };
+
+      const result = service.interpolateQuery(query, {});
+
+      expect(result.logQuery).toBe('host:ERROR-01 @http.status_code:5*');
+    });
+
+    it('should keep unknown ${variable} unchanged in logs queries', () => {
+      const query: MyQuery = {
+        refId: 'A',
+        logQuery: 'service:${unknown} status:${level}',
+        queryType: 'logs',
+      };
+
+      const result = service.interpolateQuery(query, {});
+
+      expect(result.logQuery).toBe('service:${unknown} status:ERROR');
+    });
   });
 
   describe('custom format interpolation', () => {
