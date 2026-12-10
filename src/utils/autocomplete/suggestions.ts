@@ -474,7 +474,8 @@ function getCategoryFromKind(kind?: string): string {
     case 'logs_operator':
       return 'operators';
     default:
-      return 'metrics'; // Default to metrics for unknown kinds
+      // Other logs suggestions (hosts, tags, attribute values) are never metrics
+      return kind?.startsWith('logs_') ? kind : 'metrics';
   }
 }
 
